@@ -1,27 +1,17 @@
 'use strict';
-/* منطق اللعبة كاملاً، دون أي شبكة. السيرفر وحده يعرف من سؤاله مختلف. */
-const { randomInt, randomBytes } = require('crypto');
-const { CATEGORIES, PAIRS } = require('./questions');
-
+/*
+  أساس الغرفة المشترك بين اللعبتين: اللاعبون، المضيف، الوقت، التصويت، النقاط.
+  لا يعتمد على Node، لأن وضع «هاتف واحد» يشغّل الملف نفسه داخل المتصفح.
+  قواعد كل لعبة في quiz.js و salfa.js.
+*/
 const MIN_PLAYERS = 3;
 const MAX_PLAYERS = 16;
 const COLORS = 16;
-const T = { count: 3500, voteMs: 45000, firstReveal: 4000, eachReveal: 3200, grace: 900, offline: 12000 };
+const T = { voteMs: 45000, grace: 900, offline: 12000 };
 
-const OPTIONS = {
-  odd: ['1', '2', '3', 'x'],              // x = مفاجأة: من صفر إلى الحد الأقصى
-  answer: [10, 15, 20, 30, 45],
-  talk: [0, 60, 120, 180, 300, -1],       // 0 = حسب عدد اللاعبين ، -1 = بلا وقت
-  rounds: [3, 5, 7, 10, 15],
-  level: ['up', '1', '2', '3'],
-  reveal: ['one', 'all'],
-  fog: [false, true],
-};
-const DEFAULTS = () => ({
-  odd: '1', answer: 20, talk: 0, rounds: 5, level: 'up', reveal: 'one', fog: false,
-  cats: Object.keys(CATEGORIES),
-});
-
+/* ---------- أدوات ---------- */
+const randomInt = (n) => globalThis.crypto.getRandomValues(new Uint32Array(1))[0] % n;
+const randomHex = (bytes) => [...globalThis.crypto.getRandomValues(new Uint8Array(bytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
 const pick = (arr) => arr[randomInt(arr.length)];
 const shuffle = (arr) => {
   const a = arr.slice();
@@ -35,13 +25,18 @@ const clean = (s, max) => String(s ?? '')
 
 /* المختلفون يبقون أقلية دائماً */
 const oddCap = (n) => Math.max(1, Math.min(3, Math.floor((n - 1) / 2)));
+const newStats = () => ({ odd: 0, hits: 0, escapes: 0, framed: 0, steals: 0 });
 
 class Room {
-  constructor(code, onChange) {
+  constructor(code, onChange, games, game) {
     this.code = code;
     this.onChange = onChange;
+    this.games = games;
     this.players = [];
-    this.cfg = DEFAULTS();
+    this.cfgs = {};
+    for (const k of Object.keys(games)) this.cfgs[k] = games[k].defaults();
+    this.game = Object.hasOwn(games, game) ? game : Object.keys(games)[0];
+    this.local = false;      // هاتف واحد يدور: لا وقت على الشاشات السرية
     this.used = new Set();
     this.phase = 'lobby';
     this.round = 0;
@@ -50,6 +45,10 @@ class Room {
     this.final = null;
     this.touched = Date.now();
   }
+  get rules() { return this.games[this.game]; }
+  get cfg() { return this.cfgs[this.game]; }
+  /* بصمة اللحظة: يرسلها الهاتف مع زر «التالي» فلا تقفز ضغطة متأخرة خطوتين */
+  get at() { return `${this.game}.${this.phase}.${this.round}.${this.r?.turn ?? 0}`; }
 
   /* ---------- اللاعبون ---------- */
   add(name) {
@@ -58,7 +57,7 @@ class Room {
     const same = this.players.find((p) => p.name === name && !p.gone);
     if (same) {
       if (same.on) return { error: 'هذا الاسم موجود في الغرفة، اختر اسماً آخر' };
-      same.token = randomBytes(12).toString('hex');   // عاد من متصفح آخر بنفس الاسم
+      same.token = randomHex(12);   // عاد من متصفح آخر بنفس الاسم
       return { player: same };
     }
     if (this.players.length >= MAX_PLAYERS) return { error: `الغرفة ممتلئة (${MAX_PLAYERS} لاعباً)` };
@@ -66,10 +65,9 @@ class Room {
     let color = 0;
     while (taken.has(color) && color < COLORS - 1) color++;
     const p = {
-      id: randomBytes(4).toString('hex'), token: randomBytes(12).toString('hex'),
+      id: randomHex(4), token: randomHex(12),
       name, color, on: true, seen: Date.now(), host: !this.players.some((q) => q.host),
-      active: false, gone: false, score: 0,
-      stats: { odd: 0, hits: 0, escapes: 0, framed: 0 },
+      active: false, gone: false, score: 0, stats: newStats(),
     };
     this.players.push(p);
     return { player: p };
@@ -101,13 +99,19 @@ class Room {
   }
 
   /* ---------- الإعدادات ---------- */
+  setGame(game) {
+    if (this.phase !== 'lobby' || !Object.hasOwn(this.games, game)) return;
+    this.game = game;
+    this.onChange(this);
+  }
   configure(patch) {
     if (this.phase !== 'lobby' || !patch || typeof patch !== 'object') return;
-    for (const k of Object.keys(OPTIONS)) {
-      if (k in patch && OPTIONS[k].includes(patch[k])) this.cfg[k] = patch[k];
+    const { options, topics } = this.rules;
+    for (const k of Object.keys(options)) {
+      if (k in patch && options[k].includes(patch[k])) this.cfg[k] = patch[k];
     }
     if (Array.isArray(patch.cats)) {
-      const cats = Object.keys(CATEGORIES).filter((c) => patch.cats.includes(c));
+      const cats = Object.keys(topics).filter((c) => patch.cats.includes(c));
       if (cats.length) this.cfg.cats = cats;
     }
     this.onChange(this);
@@ -119,10 +123,9 @@ class Room {
     if (this.live.filter((p) => p.on).length < MIN_PLAYERS) return `تحتاجون ${MIN_PLAYERS} لاعبين على الأقل`;
     this.round = 0;
     this.final = null;
-    for (const p of this.players) { p.score = 0; p.stats = { odd: 0, hits: 0, escapes: 0, framed: 0 }; }
+    for (const p of this.players) { p.score = 0; p.stats = newStats(); }
     return this.nextRound();
   }
-
   nextRound() {
     const now = Date.now();
     this.players = this.players.filter((p) => !p.gone);
@@ -130,44 +133,41 @@ class Room {
     if (ready.length < MIN_PLAYERS) return `تحتاجون ${MIN_PLAYERS} لاعبين على الأقل`;
     for (const p of this.players) p.active = ready.includes(p);
     this.round++;
-
-    const pair = this.choosePair();
-    this.used.add(pair.id);
-    const flip = chance(0.5);
-    const odds = this.chooseOdds(ready);
     this.r = {
-      pair, main: flip ? pair.b : pair.a, alt: flip ? pair.a : pair.b,
-      odds: new Set(odds.map((p) => p.id)),
-      answers: {}, drafts: {}, votes: {}, ready: new Set(),
-      order: shuffle(ready).map((p) => p.id), shown: 0, starter: null, result: null,
+      odds: new Set(this.chooseOdds(ready).map((p) => p.id)),
+      order: shuffle(ready).map((p) => p.id),
+      votes: {}, ready: new Set(), result: null,
     };
-    this.r.starter = this.r.order[0];
-    this.go('count', T.count);
+    this.rules.begin(this);
     return null;
   }
 
-  choosePair() {
-    const { cats, level } = this.cfg;
+  /* سؤال أو كلمة لم تُستخدم، حسب التصنيفات والصعوبة */
+  draw(bank) {
+    const { cats, level, rounds } = this.cfg;
     let want = +level;
     if (level === 'up') {
-      const t = this.cfg.rounds === 1 ? 1 : (this.round - 1) / (this.cfg.rounds - 1);
+      const t = (this.round - 1) / Math.max(1, rounds - 1);
       want = t < 0.3 ? 1 : t < 0.7 ? 2 : 3;
       if (chance(0.2)) want = Math.max(1, Math.min(3, want + (chance(0.5) ? 1 : -1)));
     }
-    const pool = () => PAIRS.filter((p) => cats.includes(p.cat) && !this.used.has(p.id));
+    const pool = () => bank.filter((p) => cats.includes(p.cat) && !this.used.has(p.id));
     let open = pool();
     if (!open.length) {
-      for (const p of PAIRS) if (cats.includes(p.cat)) this.used.delete(p.id);
+      for (const p of bank) if (cats.includes(p.cat)) this.used.delete(p.id);
       open = pool();
     }
-    for (let d = 0; d < 3; d++) {
+    let item = null;
+    for (let d = 0; d < 3 && !item; d++) {
       const near = open.filter((p) => Math.abs(p.diff - want) === d);
       if (!near.length) continue;
       // التصنيف أولاً ثم السؤال، حتى لا يطغى التصنيف الأكبر
       const cat = pick([...new Set(near.map((p) => p.cat))]);
-      return pick(near.filter((p) => p.cat === cat));
+      item = pick(near.filter((p) => p.cat === cat));
     }
-    return pick(open);
+    item ??= pick(open);
+    this.used.add(item.id);
+    return item;
   }
 
   chooseOdds(ready) {
@@ -194,73 +194,55 @@ class Room {
     this.touched = Date.now();
     this.onChange(this);
   }
-
   /* من ننتظره: المتصلون، ومن انقطع منذ لحظات */
   waiting() {
     const now = Date.now();
     return this.active.filter((p) => !p.gone && (p.on || now - p.seen < T.offline));
   }
-
   progress() {
     const w = this.waiting();
-    if (this.phase === 'answer' && w.every((p) => p.id in this.r.answers)) this.toReveal();
-    else if (this.phase === 'discuss' && w.length && w.every((p) => this.r.ready.has(p.id))) this.toVote();
-    else if (this.phase === 'vote' && w.every((p) => p.id in this.r.votes)) this.toResult();
+    if (this.phase === 'discuss' && w.length && w.every((p) => this.r.ready.has(p.id))) this.toVote();
+    else if (this.phase === 'vote' && w.every((p) => p.id in this.r.votes)) this.rules.voted(this);
+    else if (this.r) this.rules.progress(this, w);
   }
-
   tick(now) {
     if (this.fixHost()) this.onChange(this);
     if (this.endsAt) {
-      const grace = this.phase === 'answer' || this.phase === 'vote' ? T.grace : 0;
-      if (now >= this.endsAt + grace) return this.timeout();
+      const grace = ['answer', 'vote', 'guess'].includes(this.phase) ? T.grace : 0;
+      if (now >= this.endsAt + grace) {
+        if (this.phase === 'discuss') return this.toVote();
+        if (this.phase === 'vote') return this.rules.voted(this);
+        return this.rules.timeout(this);
+      }
     }
     this.progress();
   }
-
-  timeout() {
-    switch (this.phase) {
-      case 'count': return this.go('answer', this.cfg.answer * 1000);
-      case 'answer': return this.toReveal();
-      case 'reveal':
-        if (this.r.shown < this.r.order.length) { this.r.shown++; return this.go('reveal', T.eachReveal); }
-        return this.toDiscuss();
-      case 'discuss': return this.toVote();
-      case 'vote': return this.toResult();
-    }
-  }
-
-  toReveal() {
-    for (const p of this.active) {
-      // انتهى الوقت: نأخذ ما كتبه حتى لو لم يضغط إرسال
-      if (!(p.id in this.r.answers)) this.r.answers[p.id] = this.r.drafts[p.id] || '';
-    }
-    if (this.cfg.reveal === 'all') { this.r.shown = this.r.order.length; return this.toDiscuss(); }
-    this.r.shown = this.cfg.fog ? 1 : 0;
-    this.go('reveal', this.cfg.fog ? T.eachReveal : T.firstReveal);
-  }
   toDiscuss() {
-    this.r.shown = this.r.order.length;
-    const { talk } = this.cfg;
-    const sec = talk === -1 ? 0 : talk || Math.max(75, this.active.length * 20);
-    this.go('discuss', sec * 1000);
+    this.r.ready.clear();
+    this.go('discuss', this.rules.talkMs(this));
   }
-  toVote() { this.go('vote', T.voteMs); }
+  toVote() { this.go('vote', this.local ? 0 : T.voteMs); }
 
-  toResult() {
+  /* ينكشف من شكّ فيه نصف المصوّتين من الأغلبية أو أكثر */
+  tally() {
     const { odds, votes } = this.r;
-    const surprise = this.cfg.odd === 'x';
-    const crew = this.active.filter((p) => !odds.has(p.id));
-    const voted = crew.filter((p) => votes[p.id]);
+    const voted = this.active.filter((p) => !odds.has(p.id) && votes[p.id]);
     const against = {};
     for (const p of this.active) against[p.id] = voted.filter((q) => votes[q.id].includes(p.id)).length;
-    const caught = new Set([...odds].filter((id) => against[id] > 0 && against[id] * 2 >= voted.length));
-    const allCaught = odds.size > 0 && caught.size === odds.size;
+    const caught = [...odds].filter((id) => against[id] > 0 && against[id] * 2 >= voted.length);
+    return { against, caught };
+  }
+  /* stolen: من خمّنوا الكلمة بعد أن انكشفوا (برا السالفة فقط) */
+  score({ against, caught, stolen = [] }) {
+    const { odds, votes } = this.r;
+    const surprise = this.cfg.odd === 'x';
+    const allCaught = odds.size > 0 && caught.length === odds.size && !stolen.length;
     const gain = {};
     for (const p of this.active) {
       let g = 0;
       if (odds.has(p.id)) {
-        p.stats.odd++;
-        if (!caught.has(p.id)) { g = against[p.id] === 0 ? 5 : 3; p.stats.escapes++; }
+        if (!caught.includes(p.id)) { g = against[p.id] === 0 ? 5 : 3; p.stats.escapes++; }
+        else if (stolen.includes(p.id)) g = 2;
       } else {
         p.stats.framed += against[p.id];
         const v = votes[p.id];
@@ -276,48 +258,36 @@ class Room {
         if (allCaught) g += 1;
       }
       gain[p.id] = g;
-      p.score += g;
     }
-    this.r.result = { odds: [...odds], caught: [...caught], against, gain };
+    return gain;
+  }
+  toResult(result) {
+    for (const p of this.active) {
+      p.score += result.gain[p.id];
+      if (this.r.odds.has(p.id)) p.stats.odd++;
+      if (result.stolen?.includes(p.id)) p.stats.steals++;
+    }
+    this.r.result = { odds: [...this.r.odds], ...result };
     this.go('result', 0);
   }
 
   /* ---------- أوامر اللاعبين ---------- */
-  checkAnswer(raw) {
-    if (this.r.pair.type === 'p') return this.active.some((p) => p.id === raw) ? raw : '';
-    let s = clean(raw, 40);
-    if (this.r.pair.type === 'n') {
-      s = s.replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[^\d]/g, '').slice(0, 5);
-      if (s) s = String(+s);
-    }
-    return s;
-  }
-  draft(p, raw) {
-    if (this.phase === 'answer' && p.active) this.r.drafts[p.id] = this.checkAnswer(raw);
-  }
-  answer(p, raw) {
-    if (this.phase !== 'answer' || !p.active) return;
-    const a = this.checkAnswer(raw);
-    if (!a) return;
-    this.r.answers[p.id] = a;
-    this.progress();
-    this.onChange(this);
-  }
-  edit(p) {
-    if (this.phase !== 'answer' || !(p.id in this.r.answers)) return;
-    this.r.drafts[p.id] = this.r.answers[p.id];
-    delete this.r.answers[p.id];
-    this.onChange(this);
+  act(p, type, v) {
+    if (type === 'ready') return this.ready(p);
+    if (type === 'vote') return this.vote(p, v);
+    if (Object.hasOwn(this.rules.actions, type) && this.r && p.active) this.rules.actions[type](this, p, v);
   }
   ready(p) {
-    if (this.phase !== 'discuss' || !p.active) return;
-    if (this.r.ready.has(p.id)) this.r.ready.delete(p.id); else this.r.ready.add(p.id);
+    if (!p.active) return;
+    if (this.phase === 'discuss') {
+      if (this.r.ready.has(p.id)) this.r.ready.delete(p.id); else this.r.ready.add(p.id);
+    } else if (this.phase === 'deal') this.r.ready.add(p.id);
+    else return;
     this.progress();
     this.onChange(this);
   }
   voteRule() {
-    const n = this.active.length;
-    if (this.cfg.odd === 'x') return { min: 0, max: oddCap(n) };
+    if (this.cfg.odd === 'x') return { min: 0, max: oddCap(this.active.length) };
     const k = this.r.odds.size;
     return { min: k, max: k };
   }
@@ -334,14 +304,13 @@ class Room {
   next() {
     switch (this.phase) {
       case 'lobby': return this.start();
-      case 'reveal': this.toDiscuss(); return null;
       case 'discuss': this.toVote(); return null;
       case 'result':
         if (this.round >= this.cfg.rounds) { this.finish(); return null; }
         return this.nextRound();
       case 'final': this.toLobby(); return null;
+      default: this.rules.skip(this); return null;
     }
-    return null;
   }
   finish() {
     if (this.phase === 'lobby' || this.phase === 'final') return;
@@ -349,7 +318,8 @@ class Room {
       const top = Math.max(0, ...this.live.map((p) => p.stats[key]));
       return top ? { ids: this.live.filter((p) => p.stats[key] === top).map((p) => p.id), n: top } : null;
     };
-    this.final = { hits: best('hits'), escapes: best('escapes'), framed: best('framed') };
+    this.final = {};
+    for (const k of ['hits', 'escapes', 'framed', 'steals']) this.final[k] = best(k);
     this.r = null;
     this.players = this.live;
     this.go('final', 0);
@@ -364,42 +334,29 @@ class Room {
   /* ---------- ما يراه كل لاعب ---------- */
   view(me) {
     const { phase, r } = this;
-    const after = phase === 'result';
-    const done = (p) => phase === 'answer' ? p.id in r.answers
-      : phase === 'discuss' ? r.ready.has(p.id) : phase === 'vote' ? p.id in r.votes : false;
     const inRound = r && phase !== 'final';
+    const done = (p) => ['discuss', 'deal'].includes(phase) ? r.ready.has(p.id)
+      : phase === 'vote' ? p.id in r.votes : this.rules.done(this, p);
     const s = {
-      t: 'state', code: this.code, phase, round: this.round, cfg: this.cfg,
+      t: 'state', game: this.game, code: this.code, phase, at: this.at, round: this.round, cfg: this.cfg,
       left: this.endsAt ? Math.max(0, this.endsAt - Date.now()) : 0,
       me: { id: me.id, host: me.host, active: me.active },
       players: this.players.filter((p) => !p.gone || (inRound && p.active)).map((p) => ({
         id: p.id, name: p.name, color: p.color, on: p.on, host: p.host, score: p.score,
-        active: p.active, done: inRound ? done(p) : false,
+        active: p.active, done: inRound ? !!done(p) : false,
       })),
       cap: oddCap(inRound ? this.active.length : this.live.length),
     };
     if (phase === 'final') s.final = this.final;
     if (!inRound) return s;
-
-    s.type = r.pair.type;
-    if (me.active && phase !== 'count') s.me.q = r.odds.has(me.id) ? r.alt : r.main;
-    if (phase === 'answer') s.me.answer = r.answers[me.id] ?? null;
     if (phase === 'vote') { s.me.vote = r.votes[me.id] ?? null; s.rule = this.voteRule(); }
-    if (['reveal', 'discuss', 'vote', 'result'].includes(phase)) {
-      if (!this.cfg.fog || after) s.main = r.main;
-      s.order = r.order.length;
-      s.answers = r.order.slice(0, r.shown).map((id) => ({
-        id, a: r.pair.type === 'p' ? (this.byId(r.answers[id])?.name ?? '') : r.answers[id],
-      }));
-      s.starter = r.starter;
-    }
-    if (after) {
-      s.alt = r.alt; s.pair = r.pair.id; s.diff = r.pair.diff;
+    if (phase === 'result') {
       s.result = { ...r.result, votes: r.votes };
       s.last = this.round >= this.cfg.rounds;
     }
+    this.rules.view(this, me, s);
     return s;
   }
 }
 
-module.exports = { Room, OPTIONS, MIN_PLAYERS, MAX_PLAYERS, oddCap, T };
+module.exports = { Room, MIN_PLAYERS, MAX_PLAYERS, oddCap, T, randomInt, pick, shuffle, chance, clean };

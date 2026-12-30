@@ -2,21 +2,27 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { randomInt, createHash } = require('crypto');
+const { createHash } = require('crypto');
 const { WebSocketServer } = require('ws');
 const QRCode = require('qrcode-terminal/vendor/QRCode');
 const QRLevel = require('qrcode-terminal/vendor/QRCode/QRErrorCorrectLevel');
-const { Room } = require('./game');
-const { CATEGORIES, PAIRS } = require('./questions');
+const { Room, randomInt } = require('./core');
+const GAMES = { quiz: require('./quiz'), salfa: require('./salfa') };
+const BANK_IDS = new Set(Object.values(GAMES).flatMap((g) => g.bank.map((x) => x.id)));
 
 const PORT = process.env.PORT || 3000;
 const file = (n) => fs.readFileSync(path.join(__dirname, n));
-const VERSION = createHash('sha1').update(file('app.js')).update(file('style.css')).digest('hex').slice(0, 8);
+/* وضع «هاتف واحد»: نفس ملفات القواعد مجمّعة للمتصفح */
+const LOCAL = `(()=>{'use strict';const M={},require=(n)=>M[n];\n${['core', 'words', 'salfa'].map((n) =>
+  `M['./${n}']=(()=>{const module={exports:{}};\n${file(n + '.js')}\nreturn module.exports})();`).join('\n')}
+window.SG={Room:M['./core'].Room,oddCap:M['./core'].oddCap,games:{salfa:M['./salfa']}};})();`;
+const VERSION = createHash('sha1').update(LOCAL).update(file('app.js')).update(file('style.css')).digest('hex').slice(0, 8);
 const HTML = file('index.html').toString()
   .replaceAll('%V%', VERSION)
-  .replace('%CATS%', JSON.stringify(CATEGORIES).replaceAll('"', '&quot;'));
+  .replace('%CATS%', JSON.stringify(Object.fromEntries(Object.entries(GAMES).map(([k, g]) => [k, g.topics]))).replaceAll('"', '&quot;'));
 const STATIC = {
   '/app.js': ['text/javascript; charset=utf-8', file('app.js')],
+  '/local.js': ['text/javascript; charset=utf-8', LOCAL],
   '/style.css': ['text/css; charset=utf-8', file('style.css')],
   '/og.png': ['image/png', file('og.png')],
 };
@@ -50,7 +56,7 @@ const server = http.createServer((req, res) => {
   if (STATIC[pathname]) return send(200, ...STATIC[pathname], 'public, max-age=31536000, immutable');
   const qr = pathname.match(/^\/qr\/(\d{4})$/);
   if (qr) return send(200, 'image/svg+xml', qrSvg(`${proto}://${host}/${qr[1]}`));
-  if (pathname === '/' || /^\/\d{4}$/.test(pathname)) {
+  if (['/', '/quiz', '/salfa'].includes(pathname) || /^\/\d{4}$/.test(pathname)) {
     return send(200, 'text/html; charset=utf-8', HTML.replaceAll('%ORIGIN%', `${proto}://${host}`));
   }
   res.writeHead(302, { location: '/' });
@@ -65,11 +71,11 @@ function broadcast(room) {
   room.touched = Date.now();
   for (const p of room.players) if (p.ws) tell(p.ws, room.view(p));
 }
-function newRoom() {
+function newRoom(game) {
   if (rooms.size >= 2000) return null;
   let code;
-  do code = String(randomInt(1000, 10000)); while (rooms.has(code));
-  const room = new Room(code, broadcast);
+  do code = String(1000 + randomInt(9000)); while (rooms.has(code));
+  const room = new Room(code, broadcast, GAMES, game);
   rooms.set(code, room);
   return room;
 }
@@ -87,13 +93,12 @@ function detach(ws) {
 
 const onMessage = {
   create(ws, m) {
-    const room = newRoom();
+    const room = newRoom(m.game);
     if (!room) return tell(ws, { t: 'error', m: 'السيرفر مزدحم، حاول بعد قليل' });
     const { player, error } = room.add(m.name);
     if (error) { rooms.delete(room.code); return tell(ws, { t: 'error', m: error }); }
     if (Array.isArray(m.used)) {
-      const known = new Set(PAIRS.map((p) => p.id));
-      for (const id of m.used.slice(-400)) if (known.has(id)) room.used.add(id);
+      for (const id of m.used.slice(-900)) if (BANK_IDS.has(id)) room.used.add(id);
     }
     attach(ws, room, player);
   },
@@ -115,17 +120,13 @@ const onMessage = {
   },
 };
 const inRoom = {
-  answer: (r, p, m) => r.answer(p, m.v),
-  draft: (r, p, m) => r.draft(p, m.v),
-  edit: (r, p) => r.edit(p),
-  ready: (r, p) => r.ready(p),
-  vote: (r, p, m) => r.vote(p, m.v),
   leave: (r, p) => { const { ws } = p; p.ws = null; if (ws) ws.player = ws.room = null; r.remove(p); },
 };
 const hostOnly = {
+  game: (r, p, m) => r.setGame(m.v),
   cfg: (r, p, m) => r.configure(m.v),
   // الهاتف يرسل المرحلة التي يراها، فلا تقفز ضغطة متأخرة مرحلتين
-  next: (r, p, m) => { if (m.at === r.phase + r.round) { const e = r.next(); if (e) tell(p.ws, { t: 'error', m: e }); } },
+  next: (r, p, m) => { if (m.at === r.at) { const e = r.next(); if (e) tell(p.ws, { t: 'error', m: e }); } },
   finish: (r) => r.finish(),
   kick: (r, p, m) => {
     const q = r.byId(m.id);
@@ -153,7 +154,8 @@ wss.on('connection', (ws) => {
       const { player: p, room } = ws;
       if (!p) return;
       if (has(inRoom)) inRoom[m.t](room, p, m);
-      else if (has(hostOnly) && p.host) hostOnly[m.t](room, p, m);
+      else if (has(hostOnly)) { if (p.host) hostOnly[m.t](room, p, m); }
+      else room.act(p, m.t, m.v);
     } catch (e) { console.error(e); }
   });
 });
@@ -173,4 +175,4 @@ setInterval(() => {
   }
 }, 15000).unref();
 
-server.listen(PORT, () => console.log(`سؤالك غير يعمل على المنفذ ${PORT}`));
+server.listen(PORT, () => console.log(`الموقع يعمل على المنفذ ${PORT}`));

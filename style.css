@@ -68,16 +68,42 @@ main { flex: 1; width: 100%; max-width: 560px; margin-inline: auto; display: fle
 .mark.odd g { transform: scaleX(1); }
 .mark path { fill: none; stroke: currentColor; stroke-width: 15; }
 .mark circle { fill: currentColor; }
+.mark.bub g { transform: none; }
+.mark.bub path { fill: currentColor; stroke-width: 11; transition: fill .4s; }
+.mark.bub.odd path { fill: transparent; }
 
 /* الشاشة الأولى */
 .crowd { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px 0; margin: 4px -6px 0; color: #d98f00; }
-.crowd button { padding: 0; aspect-ratio: 1; }
+.crowd span { aspect-ratio: 1; }
 .crowd .odd { color: var(--ink); }
 .name-logo { font-size: clamp(64px, 21vw, 104px); line-height: 1.02; margin-bottom: 6px; }
 .or { display: flex; gap: 10px; }
-.or .field { text-align: center; letter-spacing: 6px; direction: ltr; font-variant-numeric: tabular-nums; }
-.or .field::placeholder { letter-spacing: 0; direction: rtl; font-size: 17px; }
+.or .field[inputmode] { text-align: center; letter-spacing: 6px; direction: ltr; font-variant-numeric: tabular-nums; }
+.or .field[inputmode]::placeholder { letter-spacing: 0; direction: rtl; font-size: 17px; }
 .or .btn { width: auto; padding-inline: 30px; }
+
+.name-logo.num { direction: ltr; text-align: right; }
+.links { display: flex; justify-content: space-between; flex-wrap: wrap; }
+.x { flex: none; width: 52px; font-size: 28px; border-radius: 16px; background: rgb(255 255 255 / .5); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.talk svg { display: block; width: 100%; max-height: 34dvh; overflow: visible; }
+.talk .say { fill: #ff7cad; }
+.talk circle { fill: #ffd3e3; transition: transform .7s cubic-bezier(.5, -.3, .3, 1.3), fill .3s .35s; }
+.talk .out { fill: var(--ink); }
+
+/* اختيار اللعبة: نصفان، لكل لعبة لونها وعلامتها */
+.pick-game { max-width: none; padding: 0; gap: 0; }
+.game { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 6px; padding: 18px var(--pad); background: var(--bg); text-align: start; overflow: hidden; }
+.game > * { width: 100%; max-width: 520px; margin-inline: auto; }
+.game:first-of-type { padding-top: calc(env(safe-area-inset-top) + 18px); }
+.game strong { font: 400 clamp(46px, 14.5vw, 76px)/1.05 var(--show); }
+.game:active strong { transform: translateX(-6px); }
+.game .crowd, .game .talk { margin: 0 auto; }
+.game .crowd { max-width: 330px; margin-inline-start: 0; }
+.game .talk svg { max-height: 19dvh; width: auto; margin-inline-start: 0; }
+.pick-game .or { padding: 14px var(--pad) calc(env(safe-area-inset-bottom) + 14px); background: var(--ink); justify-content: center; }
+.pick-game .or .field { max-width: 380px; }
+.pick-game .or .btn { background: #fff; color: var(--ink); white-space: nowrap; }
 
 /* الغرفة */
 .code { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
@@ -107,6 +133,35 @@ main { flex: 1; width: 100%; max-width: 560px; margin-inline: auto; display: fle
 .wait .tok { opacity: .3; transition: opacity .2s, transform .3s; }
 .wait .tok.in { opacity: 1; transform: translateY(-4px); }
 .three { font: 400 clamp(180px, 60vw, 300px)/.8 var(--show); text-align: center; margin-block: auto; }
+
+.swap { display: flex; padding: 5px; border-radius: 18px; background: rgb(255 255 255 / .5); }
+.swap button { flex: 1; min-height: 48px; border-radius: 14px; font: 400 21px/1.2 var(--show); }
+.swap button[aria-pressed=true] { background: var(--ink); color: #fff; }
+
+/* برا السالفة */
+.card-slot { flex: 1; display: flex; min-height: 270px; max-height: 440px; }
+.card { width: 100%; padding: 24px 22px; border-radius: 30px; background: var(--ink); color: #fff; }
+.card.open { background: var(--sheet); color: var(--ink); animation: turn .28s ease-out; }
+@keyframes turn { from { transform: perspective(900px) rotateY(80deg) } }
+.back { display: grid; justify-items: center; gap: 20px; font-size: 19px; }
+.back .mark { width: 92px; height: 92px; color: var(--bg); }
+.face { display: grid; gap: 16px; align-content: center; justify-items: center; text-align: center; min-height: 190px; }
+.face strong { font: 400 clamp(40px, 12vw, 58px)/1.15 var(--show); overflow-wrap: anywhere; text-wrap: balance; }
+dialog .face { margin-bottom: 18px; padding: 20px; border-radius: 22px; background: var(--soft); }
+dialog .face + .btn { margin-bottom: 10px; }
+.duel { display: grid; gap: 4px; }
+.duel > div { display: flex; align-items: center; gap: 16px; }
+.duel h1 { font-size: clamp(42px, 13vw, 66px); line-height: 1.1; overflow-wrap: anywhere; min-width: 0; }
+.duel .tok { box-shadow: 0 0 0 5px #fff; }
+.duel > p { padding-inline-start: 78px; font-size: 22px; }
+.idea { padding: 16px 18px 6px; border-radius: 22px; background: var(--sheet); }
+.idea p { font-size: 14px; color: var(--mute); }
+.idea strong { display: block; font: 400 27px/1.3 var(--show); margin-top: 4px; }
+.idea .link { padding: 0; }
+.pick:disabled { cursor: default; }
+.word { font-size: 34px !important; }
+.pass .tok { margin-inline: auto; }
+.pass p { font-size: 20px; }
 
 /* الجدول */
 .table { list-style: none; padding: 6px 0; border-radius: 24px; background: var(--sheet); }
@@ -141,6 +196,8 @@ li:last-child > .row { border-radius: 0 0 18px 18px; }
 .row .total { font: 400 26px/1 var(--show); min-width: 30px; text-align: center; }
 .hush { margin-block: auto; text-align: center; }
 .champ { font-size: clamp(56px, 18vw, 92px); line-height: 1; overflow-wrap: anywhere; }
+.champ.many { font-size: clamp(34px, 10vw, 50px); line-height: 1.2; }
+.picks.mid .pick { justify-content: center; text-align: center; min-height: 68px; }
 .award { padding: 14px 18px; border-radius: 20px; background: rgb(255 255 255 / .5); }
 .award b { font: 400 23px/1.3 var(--show); display: block; }
 
@@ -175,7 +232,7 @@ dialog h2 { font-size: 34px; margin-bottom: 14px; }
 .dense .pick { min-height: 48px; padding-block: 5px; }
 .dense .wait .tok { width: 28px; height: 28px; padding: 5px; }
 @media (max-height: 720px) {
-  .crowd button:nth-child(n+11) { display: none; }
+  main:not(.pick-game) .crowd span:nth-child(n+11) { display: none; }
   .name-logo { font-size: 60px; }
   main { gap: 14px; padding-top: 8px; }
   .code b { font-size: 72px; }
